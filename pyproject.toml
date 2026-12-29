@@ -1,0 +1,22 @@
+[project]
+name = "penai-mcp-server"
+version = "0.1.0"
+description = "MCP server that exposes PenAI / PlantCopilot plant Q&A to Claude and other MCP clients"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "httpx>=0.28",
+    "mcp[cli]>=1.12",
+    "mlflow==3.13.0",
+    "pydantic>=2.10",
+    "pydantic-settings>=2.7",
+    "uvicorn>=0.34",
+]
+
+[tool.uv]
+package = false
+
+[dependency-groups]
+dev = [
+    "debugpy>=1.8.23",
+]
