@@ -5,6 +5,7 @@
 # =====================================
 
 import logging
+from collections import Counter
 from collections.abc import Callable
 from typing import Any
 from urllib.parse import quote
@@ -143,7 +144,7 @@ def format_alert_response(response: dict[str, Any]) -> dict[str, Any]:
     """
     Alerts of the plant or of one equipment (PenAI sends the trend only for equipment questions).
     {"alerts": [{"CM-102": {"equipment_id": 16, "alias": [{"tag": "T1", "severity": "H", "anomaly_name": "drift", ...}]}}]}
-    -> {"alert_counts": {"total": 1, "drift": 1}, "results": [{"equipment": "CM-102", "alerts": [{"tag": "T1", "breach": "high", ...}]}]}
+    -> {"alert_counts": {"total": 1, "drift": 1}, "results": [{"equipment": "CM-102", "alerts": [{"alias": "T1", "breach": "high", ...}]}]}
     """
     alert_counts = {"total": 0}
     results = []
@@ -155,7 +156,7 @@ def format_alert_response(response: dict[str, Any]) -> dict[str, Any]:
                 alert_counts["total"] += 1
                 alert_counts[alert_type] = alert_counts.get(alert_type, 0) + 1
                 alert = {
-                    "tag": tag.get("tag"),
+                    "alias": tag.get("tag"),
                     "description": tag.get("description"),
                     "uom": tag.get("uom"),
                     "value": tag.get("current_value"),
@@ -170,7 +171,15 @@ def format_alert_response(response: dict[str, Any]) -> dict[str, Any]:
                     columns = list(dict.fromkeys(key for point in trend for key in point))
                     alert["trend"] = {"columns": columns, "rows": [[point.get(column) for column in columns] for point in trend]}
                 alerts.append(alert)
-            results.append({"equipment": equipment_name, "last_run_time": equipment.get("last_run_time"), "alerts": alerts})
+            # Counted here so Claude does not have to count the tags
+            results.append({
+                "equipment": equipment_name,
+                "last_run_time": equipment.get("last_run_time"),
+                "alert_count": len(alerts),
+                "breach_counts": dict(Counter(alert["breach"] or "na" for alert in alerts)),
+                "type_counts": dict(Counter(alert["alert"] or "na" for alert in alerts)),
+                "alerts": alerts,
+            })
     return {"alert_counts": alert_counts, "results": results}
 
 
@@ -297,9 +306,10 @@ def format_document_response(response: dict[str, Any]) -> dict[str, Any]:
     Document answer with its cited pages (retrieved chunks and uncited sources are left out).
     {"answer": "... [1].", "citations": {"1": {"source": "manual.pdf", "page": 3, "file_location": "/home/asset/manual.pdf"}}}
     -> {"answer": "... [1].", "references": [{"ref": "1", "document": "manual.pdf", "page": 3, "link": "https://<host>/api/sources?file_path=%2Fhome%2Fasset%2Fmanual.pdf#page=3"}]}
-    "link" is only added when DOCUMENT_BASE_URL is set in .env.
+    "link" is only added when DOCUMENT_BASE_URL is set in .env; "[1]" in the answer then becomes the clickable "[[1]](link)".
     """
     references = []
+    answer = response.get("answer") or ""
     for ref, citation in (response["citations"] or {}).items():
         reference = {"ref": ref, "document": citation.get("source"), "page": citation.get("page")}
         if penai_conn_settings.DOCUMENT_BASE_URL and citation.get("file_location"):
@@ -308,8 +318,20 @@ def format_document_response(response: dict[str, Any]) -> dict[str, Any]:
             # safe="" also encodes "/", as in the links of the PenAI UI
             file_path = quote(citation["file_location"], safe="")
             reference["link"] = f"{penai_conn_settings.DOCUMENT_BASE_URL}{app_settings.PENAI.DOCUMENT_ENDPOINT}?file_path={file_path}{page_anchor}"
+            answer = answer.replace(f"[{ref}]", f"[[{ref}]]({reference['link']})")
         references.append(reference)
-    return {"answer": response.get("answer"), "references": references}
+    return {"answer": answer, "references": references}
+
+
+def format_analyze_response(response: dict[str, Any]) -> dict[str, Any]:
+    """
+    Plot of the analyze agent: graph_data (complete Plotly figures) is sent unchanged, param_history etc. are left out.
+    {"graph_data": [{"data": [...], "layout": {...}}], "summary": "", "observation": "...", "param_history": {...}}
+    -> {"graph_data": [{"data": [...], "layout": {...}}], "observation": "..."}
+    "summary" and "observation" are only added when they are not empty.
+    """
+    texts = {key: response[key] for key in ("summary", "observation") if response.get(key)}
+    return {"graph_data": response["graph_data"], **texts}
 
 
 # Key in the PenAI response -> its format function. Add one line here for each new module.
@@ -322,6 +344,7 @@ RESPONSE_FORMATTERS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
     "tag_data": format_tag_response,
     "dashboard_data": format_dashboard_response,
     "citations": format_document_response,
+    "graph_data": format_analyze_response,
 }
 
 
@@ -358,8 +381,8 @@ def format_query_result(result: QueryResult, session_id: str, clarification_ids:
     # CASE 3: PenAI completed successfully
     # One entry per agent answer
     answers = []
-    # How to show these answers, only for the agents that answered (each instruction once)
-    format_instructions = []
+    # How to show these answers: the table rule for all agents, then the rules of the agents that answered (each once)
+    format_instructions = [prompt.SCROLL_TABLE_INSTRUCTION]
     for task in result.result:
         response = task.response
         data_key = next((key for key in RESPONSE_FORMATTERS if key in response), None) if isinstance(response, dict) else None
@@ -389,8 +412,7 @@ def format_query_result(result: QueryResult, session_id: str, clarification_ids:
     if result.follow_up:
         output["suggested_follow_ups"] = result.follow_up
         format_instructions.append(prompt.FOLLOW_UP_INSTRUCTION)
-    if format_instructions:
-        output["format_instructions"] = format_instructions
+    output["format_instructions"] = format_instructions
     # No data: tell Claude not to retry on its own
     if any(task.status == "data_not_found" for task in result.result):
         output["next_step"] = prompt.NEXT_STEP_NO_DATA

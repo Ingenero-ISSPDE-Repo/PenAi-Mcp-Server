@@ -60,6 +60,9 @@ AGENT_TO_SELECTED_AGENT: dict[str, str] = {
     "analyze": "analyze",
 }
 
+# ---------------- Session ---------------------
+SESSION_ID_PREFIX = "mcp-"
+
 # ---------------- Clarification ---------------------
 # Short ids given to each clarification of one round, in order: c1, c2, ...
 CLARIFICATION_ID_PREFIX = "c"

@@ -121,7 +121,7 @@ def register_query_tools(mcp: MCPServer) -> None:
         # Build PenAI request payload
         payload = QueryPayload(
             question=question,
-            session_id=session_id or uuid.uuid4().hex,
+            session_id=session_id or f"{constants.SESSION_ID_PREFIX}{uuid.uuid4().hex}",
             user_id=user_id,
             project_id=project_id,
             selected_agent=constants.AGENT_TO_SELECTED_AGENT[agent],
